@@ -28,8 +28,9 @@ export default {
     const allowed = (env.ALLOWED_ORIGINS || 'https://labiquettex1-alt.github.io').split(',').map(s => s.trim()).filter(Boolean);
     const cors = {
       'Access-Control-Allow-Origin': allowed.includes(origin) ? origin : allowed[0],
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-App-Code',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-App-Code, X-Name',
+      'Access-Control-Expose-Headers': 'X-Name',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin'
     };
@@ -44,6 +45,32 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '');
     const pass = async r => new Response(await r.text(), { status: r.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+
+    // Mes modèles : stockage des projets dans Cloudflare KV (liaison « PROJETS »)
+    const pm = path.match(/^\/projects(?:\/([\w-]{4,40}))?$/);
+    if (pm) {
+      if (!env.PROJETS) return json({ error: 'stockage_non_configure' }, 500);
+      const id = pm[1];
+      if (request.method === 'GET' && !id) {
+        const out = []; let cursor;
+        do { const l = await env.PROJETS.list({ prefix: 'p:', cursor }); for (const k of l.keys) out.push({ id: k.name.slice(2), ...(k.metadata || {}) }); cursor = l.list_complete ? null : l.cursor; } while (cursor);
+        return json({ code: 0, projects: out });
+      }
+      if (request.method === 'GET' && id) {
+        const r = await env.PROJETS.getWithMetadata('p:' + id, { type: 'arrayBuffer' });
+        if (!r.value) return json({ error: 'introuvable' }, 404);
+        return new Response(r.value, { status: 200, headers: { ...cors, 'Content-Type': 'application/octet-stream', 'X-Name': encodeURIComponent(r.metadata?.name || '') } });
+      }
+      if (request.method === 'PUT' && id) {
+        const buf = await request.arrayBuffer();
+        if (buf.byteLength > 25 * 1024 * 1024 - 1024) return json({ error: 'trop_gros' }, 413);
+        let name = 'Modèle'; try { name = decodeURIComponent(request.headers.get('X-Name') || '').slice(0, 80) || name; } catch (e) { }
+        await env.PROJETS.put('p:' + id, buf, { metadata: { name, t: Date.now(), size: buf.byteLength } });
+        return json({ code: 0 });
+      }
+      if (request.method === 'DELETE' && id) { await env.PROJETS.delete('p:' + id); return json({ code: 0 }); }
+      return json({ error: 'route_inconnue' }, 404);
+    }
 
     try {
       // Solde du compte Tripo
